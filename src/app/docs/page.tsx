@@ -4,6 +4,9 @@ import { PublicShell } from "@/components/public-shell";
 
 export const metadata = { title: "Documentation" };
 
+const REPO_URL = "https://github.com/BubbleBitX/BBX-RADAR";
+const BRANCH = "main";
+
 const docs = [
   { icon: Book, label: "README", desc: "Project overview, setup, scripts, and repository structure.", file: "README.md" },
   { icon: Map, label: "Architecture", desc: "System boundaries, data flow, and component responsibilities.", file: "docs/ARCHITECTURE.md" },
@@ -26,7 +29,13 @@ export default function DocsPage() {
 
           <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {docs.map((d) => (
-              <div key={d.file} className="group rounded-2xl border border-line bg-surface p-6 transition hover:-translate-y-0.5 hover:shadow-soft">
+              <a
+                key={d.file}
+                href={`${REPO_URL}/blob/${BRANCH}/${d.file}`}
+                target="_blank"
+                rel="noreferrer"
+                className="group rounded-2xl border border-line bg-surface p-6 transition hover:-translate-y-0.5 hover:shadow-soft"
+              >
                 <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-surface-alt text-ink">
                   <d.icon size={18} strokeWidth={1.8} />
                 </div>
@@ -36,7 +45,7 @@ export default function DocsPage() {
                   <span className="font-mono text-xs text-ink-muted">{d.file}</span>
                   <ArrowUpRight size={14} className="text-ink-muted group-hover:text-signal" />
                 </div>
-              </div>
+              </a>
             ))}
           </div>
 
