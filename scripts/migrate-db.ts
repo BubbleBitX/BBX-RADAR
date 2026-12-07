@@ -57,19 +57,88 @@ async function baseline() {
   return migrations.length;
 }
 
+/**
+ * Splits a migration chunk into individual statements, dropping comments.
+ * Semicolons inside string literals are rare in generated DDL; this is only
+ * used for hosted databases, never for local files.
+ */
+function splitStatements(chunk: string): string[] {
+  const withoutComments = chunk
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("--"))
+    .join("\n");
+  return withoutComments
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Applies migrations statement by statement.
+ *
+ * Remote libSQL/Turso speaks HTTP and rejects a request containing more than one
+ * SQL statement (SQL_MANY_STATEMENTS). Drizzle's own migrator submits each
+ * migration file as a single statement, so on Turso it fails - and because the
+ * bookkeeping table is created first, it can leave a database that looks
+ * initialised but has no tables. Splitting on Drizzle's own breakpoint marker
+ * and recording the hash ourselves keeps local and hosted in step.
+ */
+async function migrateStatements() {
+  const client = getDbClient();
+  const migrations = readMigrationFiles({ migrationsFolder: MIGRATIONS_FOLDER });
+
+  await client.execute(
+    `CREATE TABLE IF NOT EXISTS ${MIGRATIONS_TABLE} (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)`,
+  );
+  const applied = await client.execute(`SELECT hash FROM ${MIGRATIONS_TABLE}`);
+  const done = new Set(applied.rows.map((r) => String(r.hash)));
+
+  let count = 0;
+  for (const migration of migrations) {
+    if (done.has(migration.hash)) continue;
+    // readMigrationFiles splits on the breakpoint marker, but a single entry can
+    // still hold several statements (and leading comments), so split on ";" too.
+    const statements = migration.sql
+      .flatMap((chunk: string) => splitStatements(chunk))
+      .filter((s: string) => s.length > 0);
+    for (const statement of statements) {
+      await client.execute(statement);
+    }
+    await client.execute({
+      sql: `INSERT INTO ${MIGRATIONS_TABLE} (hash, created_at) VALUES (?, ?)`,
+      args: [migration.hash, migration.folderMillis],
+    });
+    count += 1;
+  }
+  return count;
+}
+
 async function main() {
   const { url } = resolveDatabaseConfig();
-  const target = isRemoteDatabase(url) ? "remote libSQL/Turso" : "local file";
+  const remote = isRemoteDatabase(url);
   const db = getDb();
-  console.log(`applying migrations to ${target} database: ${redact(url)}`);
+  console.log(`applying migrations to ${remote ? "remote libSQL/Turso" : "local file"} database: ${redact(url)}`);
 
   if (await needsBaseline()) {
     const count = await baseline();
     console.log(`existing schema detected without migration history: baselined ${count} migration(s)`);
   }
 
-  await migrateDatabase(db);
-  console.log(`migrations complete: ${redact(url)}`);
+  // Remote connections need one statement per request; local files handle a whole file.
+  const applied = remote ? await migrateStatements() : (await migrateDatabase(db), null);
+
+  const tables = await getDbClient().execute(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+  );
+  if (tables.rows.length === 0) {
+    throw new Error("migrations finished but the schema is missing - the database was not initialised");
+  }
+
+  console.log(
+    applied === null
+      ? `migrations complete: ${redact(url)}`
+      : `migrations complete: applied ${applied} migration(s) to ${redact(url)}`,
+  );
 }
 
 /** Never print a token; the URL itself is safe but strip any query string credentials. */
