@@ -3,7 +3,8 @@ import { requirePageUser } from "@/lib/auth-server";
 import { getDb } from "@/db/client";
 import { integrationConfigs } from "@/db/schema";
 import { asc } from "drizzle-orm";
-import { Plug, CheckCircle2, AlertCircle, Clock } from "lucide-react";
+import { getEnv } from "@/lib/env";
+import { Plug, CheckCircle2, AlertCircle, Clock, Link as LucideLink } from "lucide-react";
 
 export const metadata = { title: "Integrations" };
 
@@ -13,6 +14,19 @@ function statusMeta(status: string) {
   if (s === "awaiting_credentials" || s === "pending" || s === "not_implemented" || s === "not_configured") return { label: status.replace(/_/g, " "), className: "badge-warn", icon: Clock };
   if (s === "error" || s === "failed") return { label: status.replace(/_/g, " "), className: "badge-danger", icon: AlertCircle };
   return { label: status.replace(/_/g, " "), className: "badge-neutral", icon: Plug };
+}
+
+function providerConfigured(provider: string): boolean {
+  const env = getEnv();
+  if (provider === "whop") return Boolean(env.WHOP_CLIENT_ID && env.WHOP_CLIENT_SECRET && env.WHOP_REDIRECT_URI);
+  if (provider === "discord") return Boolean(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET && env.DISCORD_REDIRECT_URI);
+  return true;
+}
+
+function authorizeUrl(provider: string): string {
+  if (provider === "whop") return "/api/auth/whop/authorize";
+  if (provider === "discord") return "/api/auth/discord/authorize";
+  return "#";
 }
 
 export default async function DashboardIntegrationsPage() {
@@ -46,6 +60,8 @@ export default async function DashboardIntegrationsPage() {
           ) : configs.map((c) => {
             const meta = statusMeta(c.status);
             const Icon = meta.icon;
+            const configured = providerConfigured(c.provider);
+            const isOAuth = c.provider === "whop" || c.provider === "discord";
             return (
               <div key={c.id} className="rounded-2xl border border-line bg-surface p-6">
                 <div className="flex items-start justify-between gap-4">
@@ -59,10 +75,26 @@ export default async function DashboardIntegrationsPage() {
                   <span className={`badge ${meta.className}`}><Icon size={12} className="mr-1" /> {meta.label}</span>
                 </div>
                 <p className="mt-4 text-sm text-ink-muted">{c.purpose}</p>
-                <div className="mt-4 flex items-center justify-between text-xs text-ink-muted">
-                  <span>Config: {c.configStatus?.replace(/_/g, " ") || "unknown"}</span>
-                  <span>Updated {new Date(c.updatedAt).toLocaleString()}</span>
-                </div>
+
+                {isOAuth ? (
+                  <div className="mt-5 flex flex-col sm:flex-row sm:items-center gap-3">
+                    {!configured ? (
+                      <div className="inline-flex items-center gap-2 rounded-md border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
+                        <AlertCircle size={14} className="mr-1" />
+                        Not configured — set {c.provider === "whop" ? "WHOP_CLIENT_ID / WHOP_CLIENT_SECRET / WHOP_REDIRECT_URI" : "DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET / DISCORD_REDIRECT_URI"}
+                      </div>
+                    ) : (
+                      <a href={authorizeUrl(c.provider)} className="inline-flex items-center justify-center gap-2 btn-primary text-sm !py-2 px-4">
+                        <LucideLink size={14} className="mr-1" /> Connect {c.displayName}
+                      </a>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mt-4 flex items-center justify-between text-xs text-ink-muted">
+                    <span>Config: {c.configStatus?.replace(/_/g, " ") || "unknown"}</span>
+                    <span>Updated {new Date(c.updatedAt).toLocaleString()}</span>
+                  </div>
+                )}
               </div>
             );
           })}
