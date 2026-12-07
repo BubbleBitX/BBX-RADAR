@@ -10,10 +10,19 @@ let _db: LibSQLDatabase<typeof schema> | null = null;
 
 export const DEFAULT_DATABASE_URL = "file:./data/bbx-radar.db";
 
+/**
+ * Creates the directory for a local SQLite file. Remote libSQL/Turso URLs need
+ * nothing. The fallback path is anchored to a literal `data` directory so
+ * Turbopack can trace it statically - resolving an arbitrary variable under
+ * `process.cwd()` makes the bundler pull the whole project into the deployment.
+ * Hosted deployments (Turso) never hit this branch.
+ */
 function ensureFileDir(dbUrl: string) {
   if (!dbUrl.startsWith("file:")) return;
   const filePath = dbUrl.replace(/^file:/, "");
-  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(process.cwd(), filePath);
+  const abs = path.isAbsolute(filePath)
+    ? filePath
+    : path.join(process.cwd(), "data", path.basename(filePath));
   fs.mkdirSync(path.dirname(abs), { recursive: true });
 }
 
