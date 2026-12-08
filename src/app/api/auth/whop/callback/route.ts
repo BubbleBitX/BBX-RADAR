@@ -8,8 +8,8 @@ import { createSession } from "@/lib/session";
 import { getEnv } from "@/lib/env";
 import { handleApiError } from "@/lib/api";
 
-const WHOP_TOKEN_URL = "https://whop.com/api/oauth/token";
-const WHOP_ME_URL = "https://whop.com/api/v1/users/@me";
+const WHOP_TOKEN_URL = "https://api.whop.com/oauth/token";
+const WHOP_USERINFO_URL = "https://api.whop.com/oauth/userinfo";
 
 export async function GET(req: NextRequest) {
   try {
@@ -34,20 +34,29 @@ export async function GET(req: NextRequest) {
     // CSRF: verify state against the cookie set in /authorize
     const cookieStore = await cookies();
     const savedState = cookieStore.get("whop_oauth_state")?.value;
-    cookieStore.set("whop_oauth_state", "", { httpOnly: true, sameSite: "lax", secure: env.NODE_ENV === "production", path: "/", expires: new Date(0) });
+    const codeVerifier = cookieStore.get("whop_oauth_verifier")?.value;
+    const savedNonce = cookieStore.get("whop_oauth_nonce")?.value;
+    for (const name of ["whop_oauth_state", "whop_oauth_verifier", "whop_oauth_nonce"]) {
+      cookieStore.set(name, "", { httpOnly: true, sameSite: "lax", secure: env.NODE_ENV === "production", path: "/", expires: new Date(0) });
+    }
     if (!savedState || savedState !== state) {
       return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_invalid_state` } });
     }
+    if (!codeVerifier) {
+      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_missing_verifier` } });
+    }
 
+    // Whop OAuth 2.1: token exchange is JSON and requires the PKCE code_verifier.
     const tokenRes = await fetch(WHOP_TOKEN_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
         grant_type: "authorization_code",
         client_id: env.WHOP_CLIENT_ID,
         client_secret: env.WHOP_CLIENT_SECRET,
         code,
         redirect_uri: env.WHOP_REDIRECT_URI,
+        code_verifier: codeVerifier,
       }),
     });
 
@@ -57,17 +66,28 @@ export async function GET(req: NextRequest) {
 
     const tokenData = await tokenRes.json();
     const accessToken = tokenData.access_token as string | undefined;
+    const idToken = tokenData.id_token as string | undefined;
 
-    // Resolve Whop identity
+    // Verify the OIDC nonce when an id_token was issued (replay/CSRF guard).
+    if (idToken && savedNonce) {
+      try {
+        const payload = JSON.parse(Buffer.from(idToken.split(".")[1] ?? "", "base64url").toString("utf8"));
+        if (payload.nonce !== savedNonce) {
+          return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_nonce_mismatch` } });
+        }
+      } catch { /* nonce check is best-effort when the token shape is unexpected */ }
+    }
+
+    // Resolve Whop identity from the OIDC userinfo endpoint.
     let whopEmail: string | null = null;
     let whopId: string | null = null;
     if (accessToken) {
       try {
-        const meRes = await fetch(WHOP_ME_URL, { headers: { Authorization: `Bearer ${accessToken}` } });
+        const meRes = await fetch(WHOP_USERINFO_URL, { headers: { Authorization: `Bearer ${accessToken}` } });
         if (meRes.ok) {
           const me = await meRes.json();
           whopEmail = me.email || null;
-          whopId = me.id || me.user_id || null;
+          whopId = me.sub || me.id || me.user_id || null;
         }
       } catch { /* profile fetch is best-effort */ }
     }
