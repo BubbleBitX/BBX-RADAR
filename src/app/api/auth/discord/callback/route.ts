@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db/client";
 import { users, discordAccounts } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -7,6 +7,15 @@ import { createId, createToken, hashToken } from "@/lib/id";
 import { createSession } from "@/lib/session";
 import { getEnv } from "@/lib/env";
 import { handleApiError } from "@/lib/api";
+
+/** Redirects must be NextResponse objects or cookies set via cookies() are dropped. */
+function redirect(env: { NEXT_PUBLIC_APP_URL: string }, path: string) {
+  return NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL));
+}
+
+function clearOAuthCookie(res: NextResponse) {
+  res.cookies.set("discord_oauth_state", "", { httpOnly: true, sameSite: "lax", path: "/", expires: new Date(0) });
+}
 
 const DISCORD_TOKEN_URL = "https://discord.com/api/oauth2/token";
 const DISCORD_ME_URL = "https://discord.com/api/users/@me";
@@ -20,22 +29,26 @@ export async function GET(req: NextRequest) {
     const error = url.searchParams.get("error");
 
     if (error) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/integrations?error=discord_denied` } });
+      const res = redirect(env, "/dashboard/integrations?error=discord_denied");
+      clearOAuthCookie(res);
+      return res;
     }
 
     if (!code) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/integrations?error=discord_no_code` } });
+      return redirect(env, "/dashboard/integrations?error=discord_no_code");
     }
 
     if (!env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET || !env.DISCORD_REDIRECT_URI) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/integrations?error=discord_not_configured` } });
+      return redirect(env, "/dashboard/integrations?error=discord_not_configured");
     }
 
     const cookieStore = await cookies();
     const savedState = cookieStore.get("discord_oauth_state")?.value;
     cookieStore.set("discord_oauth_state", "", { httpOnly: true, sameSite: "lax", secure: env.NODE_ENV === "production", path: "/", expires: new Date(0) });
     if (!savedState || savedState !== state) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/integrations?error=discord_invalid_state` } });
+      const res = redirect(env, "/dashboard/integrations?error=discord_invalid_state");
+      clearOAuthCookie(res);
+      return res;
     }
 
     const tokenRes = await fetch(DISCORD_TOKEN_URL, {
@@ -51,7 +64,9 @@ export async function GET(req: NextRequest) {
     });
 
     if (!tokenRes.ok) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/integrations?error=discord_token_exchange_failed` } });
+      const res = redirect(env, "/dashboard/integrations?error=discord_token_exchange_failed");
+      clearOAuthCookie(res);
+      return res;
     }
 
     const tokenData = await tokenRes.json();
@@ -110,9 +125,22 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    await createSession(userId, req.headers.get("x-forwarded-for") || undefined, req.headers.get("user-agent") || undefined);
+    const session = await createSession(userId, req.headers.get("x-forwarded-for") || undefined, req.headers.get("user-agent") || undefined);
 
-    return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/integrations?discord_connected=1` } });
+    // Attach the session cookie explicitly: a plain 302 Response would drop it,
+    // which bounced users straight back to /login after a successful connect.
+    const res = redirect(env, "/dashboard/integrations?discord_connected=1");
+    if (session.token) {
+      res.cookies.set(session.cookieName, session.token, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: session.cookieSecure,
+        path: "/",
+        expires: session.expiresAt,
+      });
+    }
+    clearOAuthCookie(res);
+    return res;
   } catch (err) {
     return handleApiError(err);
   }

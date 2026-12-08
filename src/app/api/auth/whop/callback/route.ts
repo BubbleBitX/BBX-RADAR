@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db/client";
 import { users } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -7,6 +7,17 @@ import { createId, createToken, hashToken } from "@/lib/id";
 import { createSession } from "@/lib/session";
 import { getEnv } from "@/lib/env";
 import { handleApiError } from "@/lib/api";
+
+/** Redirects must be NextResponse objects or cookies set via cookies() are dropped. */
+function redirect(env: { NEXT_PUBLIC_APP_URL: string }, path: string) {
+  return NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL));
+}
+
+function clearOAuthCookies(res: NextResponse) {
+  for (const name of ["whop_oauth_state", "whop_oauth_verifier", "whop_oauth_nonce"]) {
+    res.cookies.set(name, "", { httpOnly: true, sameSite: "lax", path: "/", expires: new Date(0) });
+  }
+}
 
 const WHOP_TOKEN_URL = "https://api.whop.com/oauth/token";
 const WHOP_USERINFO_URL = "https://api.whop.com/oauth/userinfo";
@@ -20,15 +31,15 @@ export async function GET(req: NextRequest) {
     const error = url.searchParams.get("error");
 
     if (error) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_denied` } });
+      return redirect(env, "/dashboard/billing?error=whop_denied");
     }
 
     if (!code) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_no_code` } });
+      return redirect(env, "/dashboard/billing?error=whop_no_code");
     }
 
     if (!env.WHOP_CLIENT_ID || !env.WHOP_CLIENT_SECRET || !env.WHOP_REDIRECT_URI) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_not_configured` } });
+      return redirect(env, "/dashboard/billing?error=whop_not_configured");
     }
 
     // CSRF: verify state against the cookie set in /authorize
@@ -40,10 +51,14 @@ export async function GET(req: NextRequest) {
       cookieStore.set(name, "", { httpOnly: true, sameSite: "lax", secure: env.NODE_ENV === "production", path: "/", expires: new Date(0) });
     }
     if (!savedState || savedState !== state) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_invalid_state` } });
+      const res = redirect(env, "/dashboard/billing?error=whop_invalid_state");
+      clearOAuthCookies(res);
+      return res;
     }
     if (!codeVerifier) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_missing_verifier` } });
+      const res = redirect(env, "/dashboard/billing?error=whop_missing_verifier");
+      clearOAuthCookies(res);
+      return res;
     }
 
     // Whop OAuth 2.1: token exchange is JSON and requires the PKCE code_verifier.
@@ -61,7 +76,9 @@ export async function GET(req: NextRequest) {
     });
 
     if (!tokenRes.ok) {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_token_exchange_failed` } });
+      const res = redirect(env, "/dashboard/billing?error=whop_token_exchange_failed");
+      clearOAuthCookies(res);
+      return res;
     }
 
     const tokenData = await tokenRes.json();
@@ -73,7 +90,9 @@ export async function GET(req: NextRequest) {
       try {
         const payload = JSON.parse(Buffer.from(idToken.split(".")[1] ?? "", "base64url").toString("utf8"));
         if (payload.nonce !== savedNonce) {
-          return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_nonce_mismatch` } });
+          const res = redirect(env, "/dashboard/billing?error=whop_nonce_mismatch");
+            clearOAuthCookies(res);
+            return res;
         }
       } catch { /* nonce check is best-effort when the token shape is unexpected */ }
     }
@@ -116,12 +135,25 @@ export async function GET(req: NextRequest) {
         userId = id;
       }
     } else {
-      return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard/billing?error=whop_no_identity` } });
+      return redirect(env, "/dashboard/billing?error=whop_no_identity");
     }
 
-    await createSession(userId, req.headers.get("x-forwarded-for") || undefined, req.headers.get("user-agent") || undefined);
+    const session = await createSession(userId, req.headers.get("x-forwarded-for") || undefined, req.headers.get("user-agent") || undefined);
 
-    return new Response(null, { status: 302, headers: { Location: `${env.NEXT_PUBLIC_APP_URL}/dashboard?whop_connected=1` } });
+    // Attach the session cookie explicitly: a plain 302 Response would drop it,
+    // which bounced users straight back to /login after a successful connect.
+    const res = redirect(env, "/dashboard?whop_connected=1");
+    if (session.token) {
+      res.cookies.set(session.cookieName, session.token, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: session.cookieSecure,
+        path: "/",
+        expires: session.expiresAt,
+      });
+    }
+    clearOAuthCookies(res);
+    return res;
   } catch (err) {
     return handleApiError(err);
   }

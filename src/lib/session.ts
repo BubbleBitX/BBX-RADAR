@@ -39,7 +39,15 @@ export async function createSession(userId: string, ipAddress?: string, userAgen
     path: "/",
     expires: expiresAt,
   });
-  return { id, expiresAt };
+  // Callers that return a raw redirect must attach the cookie themselves
+  // (cookies().set() only lands on NextResponse objects).
+  return {
+    id,
+    expiresAt,
+    token,
+    cookieName: env.SESSION_COOKIE_NAME,
+    cookieSecure: env.NODE_ENV === "production",
+  };
 }
 
 export async function getCurrentSession(): Promise<{ user: SessionUser; sessionId: string } | null> {
