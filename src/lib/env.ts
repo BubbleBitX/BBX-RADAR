@@ -11,6 +11,9 @@ const envSchema = z.object({
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
   DATABASE_URL: z.string().default("file:./data/bbx-radar.db"),
   DATABASE_AUTH_TOKEN: z.string().optional().default(""),
+  /** Vercel Turso integration sets these names and they cannot be renamed in the dashboard. */
+  TURSO_DATABASE_URL: z.string().optional().default(""),
+  TURSO_AUTH_TOKEN: z.string().optional().default(""),
   WHOP_API_KEY: z.string().optional().default(""),
   WHOP_WEBHOOK_SECRET: z.string().optional().default(""),
   WHOP_APP_ID: z.string().optional().default(""),
@@ -62,7 +65,16 @@ export function getEnv(): Env {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid environment configuration: ${issues}`);
   }
-  _env = parsed.data;
+  const env = parsed.data;
+  // The Vercel x Turso integration provisions TURSO_DATABASE_URL / TURSO_AUTH_TOKEN and
+  // does not allow renaming them. Treat them as aliases whenever the canonical names are absent.
+  if (env.TURSO_DATABASE_URL && env.DATABASE_URL === "file:./data/bbx-radar.db") {
+    env.DATABASE_URL = env.TURSO_DATABASE_URL;
+  }
+  if (env.TURSO_AUTH_TOKEN && !env.DATABASE_AUTH_TOKEN) {
+    env.DATABASE_AUTH_TOKEN = env.TURSO_AUTH_TOKEN;
+  }
+  _env = env;
   return _env;
 }
 

@@ -39,8 +39,10 @@ export function isRemoteDatabase(dbUrl: string): boolean {
 export function resolveDatabaseConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): { url: string; authToken?: string } {
-  const url = env.DATABASE_URL || DEFAULT_DATABASE_URL;
-  const authToken = env.DATABASE_AUTH_TOKEN || undefined;
+  // Vercel's Turso integration provisions TURSO_* names that cannot be renamed;
+  // treat them as aliases when the canonical names are absent.
+  const url = env.DATABASE_URL || env.TURSO_DATABASE_URL || DEFAULT_DATABASE_URL;
+  const authToken = env.DATABASE_AUTH_TOKEN || env.TURSO_AUTH_TOKEN || undefined;
   const supported = url.startsWith("file:") || /^(libsql|https?):\/\//.test(url);
   if (!supported) {
     throw new Error(`Unsupported DATABASE_URL scheme: ${url}. Use file:..., libsql://..., or https://...`);
